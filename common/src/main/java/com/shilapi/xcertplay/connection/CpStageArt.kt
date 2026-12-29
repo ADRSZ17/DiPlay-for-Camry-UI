@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -45,6 +46,7 @@ internal class CpStageArt(
         setTextColor(Color.rgb(108, 124, 140))
         textSize = 20f
         text = "总耗时 0.0 秒"
+        visibility = View.GONE
     }
     private val action = TextView(context).apply {
         gravity = Gravity.CENTER
@@ -52,6 +54,7 @@ internal class CpStageArt(
         textSize = 20f
         isClickable = true
         isFocusable = true
+        visibility = View.GONE
         contentDescription = "返回"
         background = GradientDrawable().apply {
             setColor(Color.argb(64, 38, 128, 255))
@@ -77,6 +80,7 @@ internal class CpStageArt(
     private var nextStagePosted = false
     private var sixPosted = false
     private var tickerPosted = false
+    private var autoAdvanceToSix = true
 
     private val advance = Runnable {
         nextStagePosted = false
@@ -85,7 +89,9 @@ internal class CpStageArt(
             scheduleAdvance()
         }
     }
-    private val sixth = Runnable { if (!intro && !failed && lastStage == 5) setStage(6) }
+    private val sixth = Runnable {
+        if (!intro && !failed && lastStage == 5 && targetStage >= 6) setStage(6)
+    }
     private val introEnd = Runnable { endIntro() }
     private val introFallback = Runnable { startIntroNow() }
     private val ticker = object : Runnable {
@@ -95,11 +101,13 @@ internal class CpStageArt(
             scheduleTick()
         }
     }
-    private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
-        if (lit.viewTreeObserver.isAlive) lit.viewTreeObserver.removeOnPreDrawListener(this)
-        preDrawn = true
-        startIntroIfReady()
-        true
+    private val preDrawListener = object : ViewTreeObserver.OnPreDrawListener {
+        override fun onPreDraw(): Boolean {
+            if (lit.viewTreeObserver.isAlive) lit.viewTreeObserver.removeOnPreDrawListener(this)
+            preDrawn = true
+            startIntroIfReady()
+            return true
+        }
     }
     private val lit: ImageView get() = layers[1]!!
 
@@ -108,16 +116,17 @@ internal class CpStageArt(
         root.addView(base, FrameLayout.LayoutParams(-1, -1))
         root.addView(lit, FrameLayout.LayoutParams(-1, -1))
         root.addView(caption, FrameLayout.LayoutParams(-1, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = dp(524)
+            // Match the original 1280x720 artwork's source-pixel coordinates.
+            topMargin = 524
         })
         root.addView(elapsed, FrameLayout.LayoutParams(-1, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = dp(588)
+            topMargin = 588
         })
         root.addView(action, FrameLayout.LayoutParams(dp(150), dp(44), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = dp(624)
+            topMargin = 624
         })
         root.addView(error, FrameLayout.LayoutParams(-1, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = dp(676)
+            topMargin = 676
         })
         action.setOnClickListener { if (failed) onRetry() else onBack() }
         parent.addView(root, FrameLayout.LayoutParams(-1, -1))
@@ -135,6 +144,8 @@ internal class CpStageArt(
     fun onRender(progress: ConnectionProgress?) {
         if (model !== progress) {
             model = progress
+            root.removeCallbacks(advance)
+            root.removeCallbacks(sixth)
             lastStage = -1
             targetStage = 0
             nextStagePosted = false
@@ -146,7 +157,9 @@ internal class CpStageArt(
             if (!intro) setStage(0)
         }
         val snapshot = progress?.snapshot() ?: return
+        autoAdvanceToSix = ConnectionStep.WIRELESS_BOOTSTRAP !in snapshot.steps
         elapsed.text = String.format(Locale.getDefault(), "总耗时 %.1f 秒", snapshot.overallMillis / 1000.0)
+        caption.text = labelFor(snapshot)
         val stage = stageFor(snapshot)
         if (stage == FAILED_STAGE) {
             if (!intro) showFailure()
@@ -183,10 +196,10 @@ internal class CpStageArt(
         root.removeCallbacks(advance)
         root.removeCallbacks(sixth)
         if (lit.viewTreeObserver.isAlive) lit.viewTreeObserver.removeOnPreDrawListener(preDrawListener)
+        (root.parent as? ViewGroup)?.removeView(root)
+        root.removeAllViews()
         bitmaps.filterNotNull().distinct().forEach(Bitmap::recycle)
         bitmaps.fill(null)
-        root.removeView(base)
-        root.removeView(lit)
     }
 
     private fun tick() {
@@ -227,8 +240,7 @@ internal class CpStageArt(
         }
         for (index in (stage + 1)..7) layers[index]?.visibility = View.GONE
         lastStage = stage
-        caption.text = LABELS[stage]
-        if (stage == 5 && !sixPosted) {
+        if (stage == 5 && autoAdvanceToSix && !sixPosted) {
             sixPosted = true
             root.postDelayed(sixth, SIXTH_MILLIS)
         }
@@ -273,20 +285,44 @@ internal class CpStageArt(
 
     private fun dp(value: Int): Int = (value * appContext.resources.displayMetrics.density + 0.5f).toInt()
 
-    private fun stageFor(snapshot: ConnectionProgressSnapshot): Int = when {
-        snapshot.outcome == ConnectionOutcome.RETRYING -> 1
-        snapshot.outcome == ConnectionOutcome.FAILED || snapshot.failure != null -> FAILED_STAGE
-        snapshot.outcome == ConnectionOutcome.COMPLETE -> 7
-        snapshot.outcome == ConnectionOutcome.CANCELLED && snapshot.attempt > 0 -> -1
-        else -> when (snapshot.current) {
-            ConnectionStep.DEVICE -> 2
-            ConnectionStep.CONTROL -> 3
-            ConnectionStep.NETWORK, ConnectionStep.WIRELESS_BOOTSTRAP,
-            ConnectionStep.WIRELESS_JOIN, ConnectionStep.CHANNEL -> 4
-            ConnectionStep.SESSION -> 5
+    private fun stageFor(snapshot: ConnectionProgressSnapshot): Int {
+        if (snapshot.outcome == ConnectionOutcome.RETRYING) return 1
+        if (snapshot.outcome == ConnectionOutcome.FAILED || snapshot.failure != null) return FAILED_STAGE
+        if (snapshot.outcome == ConnectionOutcome.COMPLETE) return 7
+        if (snapshot.outcome == ConnectionOutcome.CANCELLED && snapshot.attempt > 0) return -1
+
+        val networkIndex = snapshot.steps.indexOf(ConnectionStep.NETWORK)
+        val deviceIndex = snapshot.steps.indexOf(ConnectionStep.DEVICE)
+        val wirelessOrder = networkIndex >= 0 && deviceIndex >= 0 && networkIndex < deviceIndex
+        val pioneerWireless = ConnectionStep.WIRELESS_BOOTSTRAP in snapshot.steps
+
+        // The wireless models reach NETWORK before DEVICE. The artwork only advances, so map
+        // those model orders to a matching monotonic light sequence; captions remain model-based.
+        return when (snapshot.current) {
+            ConnectionStep.PREPARATION, ConnectionStep.PERMISSIONS -> 1
+            ConnectionStep.NETWORK -> if (wirelessOrder) 2 else 4
+            ConnectionStep.DEVICE -> if (wirelessOrder) 3 else 2
+            ConnectionStep.CONTROL -> if (wirelessOrder) 4 else 3
+            ConnectionStep.CHANNEL -> 4
+            ConnectionStep.WIRELESS_BOOTSTRAP -> if (pioneerWireless) 5 else 4
+            ConnectionStep.WIRELESS_JOIN -> if (pioneerWireless) 5 else 4
+            ConnectionStep.SESSION -> if (pioneerWireless) 6 else 5
             ConnectionStep.VIDEO -> 7
-            else -> 1
         }
+    }
+
+    private fun labelFor(snapshot: ConnectionProgressSnapshot): String = when {
+        snapshot.outcome == ConnectionOutcome.RETRYING -> LABELS[1]
+        snapshot.outcome == ConnectionOutcome.COMPLETE -> LABELS[7]
+        snapshot.current == ConnectionStep.DEVICE -> LABELS[2]
+        snapshot.current == ConnectionStep.CONTROL -> LABELS[3]
+        snapshot.current == ConnectionStep.NETWORK ||
+            snapshot.current == ConnectionStep.WIRELESS_BOOTSTRAP ||
+            snapshot.current == ConnectionStep.WIRELESS_JOIN ||
+            snapshot.current == ConnectionStep.CHANNEL -> LABELS[4]
+        snapshot.current == ConnectionStep.SESSION -> LABELS[5]
+        snapshot.current == ConnectionStep.VIDEO -> LABELS[7]
+        else -> LABELS[1]
     }
 
     private companion object {
