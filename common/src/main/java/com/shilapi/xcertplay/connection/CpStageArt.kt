@@ -90,7 +90,11 @@ internal class CpStageArt(
         }
     }
     private val sixth = Runnable {
-        if (!intro && !failed && lastStage == 5 && targetStage >= 6) setStage(6)
+        sixPosted = false
+        if (!intro && !failed && lastStage == 5 && targetStage >= 6) {
+            setStage(6)
+            scheduleAdvance()
+        }
     }
     private val introEnd = Runnable { endIntro() }
     private val introFallback = Runnable { startIntroNow() }
@@ -215,6 +219,13 @@ internal class CpStageArt(
     }
 
     private fun scheduleAdvance() {
+        if (!intro && !failed && lastStage == 5 && autoAdvanceToSix && targetStage >= 6) {
+            if (!sixPosted) {
+                sixPosted = true
+                root.postDelayed(sixth, SIXTH_MILLIS)
+            }
+            return
+        }
         if (!nextStagePosted && !intro && !failed && lastStage < targetStage) {
             nextStagePosted = true
             root.postDelayed(advance, ADVANCE_MILLIS)
@@ -240,10 +251,6 @@ internal class CpStageArt(
         }
         for (index in (stage + 1)..7) layers[index]?.visibility = View.GONE
         lastStage = stage
-        if (stage == 5 && autoAdvanceToSix && !sixPosted) {
-            sixPosted = true
-            root.postDelayed(sixth, SIXTH_MILLIS)
-        }
         root.visibility = View.VISIBLE
     }
 
