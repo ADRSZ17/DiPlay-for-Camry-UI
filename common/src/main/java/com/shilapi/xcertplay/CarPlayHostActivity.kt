@@ -227,6 +227,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private var connectionPanel: View? = null
     private val connectionProgressPanel by lazy { com.shilapi.xcertplay.connection.ConnectionProgressPanel(this) }
+    private var cpStageArt: com.shilapi.xcertplay.connection.CpStageArt? = null
     private var connectionInstructionsView: TextView? = null
     private var connectionHelpView: TextView? = null
     private var feedbackButton: DiPlayButton? = null
@@ -1989,6 +1990,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        cpStageArt?.onFocused(hasFocus)
         if (hasFocus) {
             refreshConfiguration(source = ThemeModeDiagnostics.Source.WINDOW_FOCUS)
             applyFullscreenMode()
@@ -2124,6 +2126,8 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onDestroy() {
         vpnRootGeneration++
+        cpStageArt?.dispose()
+        cpStageArt = null
         vpnRootFailureDialog?.dismiss()
         vpnRootFailureDialog = null
         CarPlayBackgroundSession.clearHost(this)
@@ -2428,6 +2432,28 @@ class CarPlayHostActivity : ComponentActivity() {
                 setMargins(0, dp(12), dp(12), 0)
             })
         }
+        // Keep the artwork over the waiting screen; menus and later overlays remain above it.
+        cpStageArt = com.shilapi.xcertplay.connection.CpStageArt(
+            this,
+            root,
+            onBack = { showDiPlayHome() },
+            onRetry = retry@{
+                val retryButton = startupRetryButton
+                if (!CarPlayBackgroundSession.isOwner(this@CarPlayHostActivity) ||
+                    shuttingDown.get() || menuOpen || handshakeResetInProgress || retryButton == null) return@retry
+                pioneerRecoveryAttempts = 0
+                pioneerRecoveryStartedNs = 0
+                startupRetryBudget.manualRetry()
+                startupRetryStopped = false
+                reconnectAttempts = 0
+                retryButton.visibility = View.GONE
+                restartCarPlay(getString(R.string.connecting_to_your_iphone), analyticsSource = "manual_retry")
+                if (!wirelessEnabled && !vpnReady) {
+                    vpnRootAttempted = false
+                    requestStartupPrerequisites()
+                }
+            },
+        )
         // Settings and the safe-area editor are built only when opened, after the connection UI is visible.
         videoView = video
         smoothVideo = AirPlayPersistence.loadSmoothVideo(this)
@@ -5894,6 +5920,7 @@ class CarPlayHostActivity : ComponentActivity() {
         }
 
         connectionProgressPanel.bind(snapshot.controller.connectionProgress)
+        cpStageArt?.onRender(snapshot.controller.connectionProgress)
         connectionAnalyticsProgress = snapshot.controller.connectionProgress
         val generation = restartGeneration
         snapshot.controller.attachUi(
@@ -5976,6 +6003,7 @@ class CarPlayHostActivity : ComponentActivity() {
             return
         }
         val progress = connectionProgressPanel.begin(config)
+        cpStageArt?.onRender(progress)
         connectionAnalyticsProgress = progress
         ConnectionAnalytics.attach(applicationContext, config, progress,
             if (intent.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED) "usb_attach"
